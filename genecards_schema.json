@@ -1,0 +1,167 @@
+{
+  "fields": [
+    "gene_symbol",
+    "gene_name_full",
+    "gene_type",
+    "chromosome_location",
+    "hgnc_id",
+    "ncbi_gene_id",
+    "ensembl_id",
+    "omim_id",
+    "uniprotkb_id",
+    "gene_description",
+    "aliases",
+    "external_ids",
+    "ncbi_gene_summary",
+    "civic_summary",
+    "genecards_summary",
+    "diseases_associated",
+    "pathways_associated",
+    "go_annotations",
+    "uniprotkb_summary",
+    "genewiki_entry",
+    "pharmgkb_summary",
+    "genomic_locations",
+    "orientation",
+    "size",
+    "promoters_enhancers",
+    "genehancer_id",
+    "genehancer_type",
+    "genehancer_score",
+    "genehancer_sources",
+    "gene_association_score",
+    "total_score",
+    "tss_distance",
+    "number_of_genes_away",
+    "size_kb",
+    "transcription_factor_binding_sites",
+    "gene_targets",
+    "protein_symbol",
+    "protein_accession",
+    "protein_size",
+    "molecular_mass",
+    "protein_existence_level",
+    "quaternary_structure",
+    "protein_attributes",
+    "sequence_caution",
+    "three_dimensional_structures",
+    "alternative_splice_isoforms",
+    "protein_expression",
+    "selected_dme_specific_peptides"
+  ],
+  "example_data": {
+    "gene_symbol": "BRCA1",
+    "gene_name_full": "BRCA1 DNA Repair Associated",
+    "gene_type": "Protein Coding",
+    "chromosome_location": "17q21.31",
+    "hgnc_id": "1100",
+    "ncbi_gene_id": "672",
+    "ensembl_id": "ENSG00000012048",
+    "omim_id": "113705",
+    "uniprotkb_id": "P38398",
+    "gene_description": "This gene encodes a 190 kD nuclear phosphoprotein that plays a role in maintaining genomic stability, and it also acts as a tumor suppressor.",
+    "aliases": [
+      "RNF53",
+      "PPP1R53",
+      "BRCC1",
+      "FANCS",
+      "Protein Phosphatase 1, Regulatory Subunit 53",
+      "Breast Cancer Type 1 Susceptibility Protein",
+      "BRCA1/BRCA2-Containing Complex, Subunit 1",
+      "Fanconi Anemia, Complementation Group S",
+      "Breast Cancer 1, Early Onset",
+      "RING Finger Protein 53",
+      "Breast And Ovarian Cancer Susceptibility Protein 1",
+      "RING-Type E3 Ubiquitin Transferase BRCA1",
+      "Early Onset Breast Cancer 1",
+      "Breast Cancer 1",
+      "EC 2.3.2.27",
+      "EC 6.3.2",
+      "BROVCA1",
+      "BRCAI",
+      "PNCA4",
+      "IRIS",
+      "PSCP"
+    ],
+    "external_ids": {
+      "gc17m043044": null,
+      "gc17p062255": null,
+      "gc17m043361": null,
+      "gc17m041105": null,
+      "gc17m041569": null,
+      "gc17m038450": null,
+      "gc17m041197": null,
+      "gc17m036962": null
+    },
+    "ncbi_gene_summary": "This gene encodes a 190 kD nuclear phosphoprotein that plays a role in maintaining genomic stability, and it also acts as a tumor suppressor.",
+    "civic_summary": "BRCA1 mutations in the germline have become a hallmark for hereditary breast and ovarian cancers.",
+    "genecards_summary": "BRCA1 (BRCA1 DNA Repair Associated) is a Protein Coding gene.",
+    "diseases_associated": [
+      "Breast-Ovarian Cancer, Familial 1",
+      "Fanconi Anemia, Complementation Group S"
+    ],
+    "pathways_associated": [
+      "Homologous DNA Pairing and Strand Exchange",
+      "Resolution of D-loop Structures through Synthesis-Dependent Strand Annealing (SDSA)"
+    ],
+    "go_annotations": [
+      "RNA binding",
+      "ligase activity"
+    ],
+    "uniprotkb_summary": "E3 ubiquitin-protein ligase that specifically mediates the formation of 'Lys-6'-linked polyubiquitin chains and plays a central role in DNA repair by facilitating cellular responses to DNA damage.",
+    "genewiki_entry": "BRCA1_HUMAN,P38398",
+    "pharmgkb_summary": null,
+    "genomic_locations": {
+      "chr17": "43,044,292-43,170,327",
+      "orientation": "Minus strand",
+      "size": "126,036 bases"
+    },
+    "promoters_enhancers": [
+      {
+        "genehancer_id": "GH17J043124",
+        "genehancer_type": "Promoter/Enhancer",
+        "genehancer_score": "300.30",
+        "genehancer_sources": [
+          "RefSeq",
+          "EPDnew",
+          "Ensembl",
+          "ENCODE",
+          "CraniofacialAtlas"
+        ],
+        "gene_association_score": "817.92",
+        "total_score": "+44.4",
+        "tss_distance": "KLF6",
+        "number_of_genes_away": "MIER1",
+        "size_kb": "HDAC2",
+        "transcription_factor_binding_sites": [
+          "PRDM1",
+          "KLF17"
+        ],
+        "gene_targets": [
+          "NBR2",
+          "BRCA1"
+        ]
+      }
+    ],
+    "protein_symbol": "P38398-BRCA1_HUMAN",
+    "protein_accession": "P38398",
+    "protein_size": "1863 amino acids",
+    "molecular_mass": "207721 Da",
+    "protein_existence_level": null,
+    "quaternary_structure": "Heterodimer with BARD1",
+    "protein_attributes": null,
+    "sequence_caution": "The sequence AAB61673.1 differs from that shown. Reason: Erroneous translation Wrong choice of CDS.",
+    "three_dimensional_structures": null,
+    "alternative_splice_isoforms": [
+      {
+        "isoform": "P38398-1",
+        "note": null
+      }
+    ],
+    "protein_expression": null,
+    "selected_dme_specific_peptides": [
+      "AKCSIKG",
+      "IGQMCEAPVVTREWVLDSVALYQCQELDTYL"
+    ]
+  }
+}
