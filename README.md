@@ -1,190 +1,222 @@
-# Gene Info Extraction Pipeline
+# Strandex 🧬
 
-Groq + Llama 3.3 70B → Google Sheets, containerised with Docker.
+Genomics data pipeline — Ensembl GTF → Google Sheets, with NCBI GEO search and gene classification.
 
 ---
 
 ## What it does
 
-1. **(Once)** Feed a GeneCards HTML page → LLM extracts structure → saves `genecards_schema.json`
-2. **(Every run)** Reads `genes.json` → LLM generates gene data for each gene → appends to Google Sheet
-3. **Skips duplicates** — genes already present in the sheet are never re-fetched
+1. **`gencode_to_sheets.py`** — Parses Ensembl GRCh38 GTF and writes ~78k genes to Sheet2
+2. **`split_sheets.py`** — Splits Sheet2 into `Coding Genes` and `Non-Coding Genes` tabs, sorted by biotype
+3. **`geo_search.py`** — Reads genes from either tab, searches NCBI GEO, writes results to `GEO Results` and `GEO Comparison` tabs
 
 ---
 
 ## Project structure
 
 ```
-gene_pipeline/
-├── gene_pipeline.py          ← main script
+strandex/
+├── gencode_to_sheets.py      ← Step 1: GTF → Sheet2
+├── split_sheets.py           ← Step 2: Sheet2 → Coding / Non-Coding tabs
+├── geo_search.py             ← Step 3: GEO search per gene
 ├── requirements.txt
-├── Dockerfile
-├── docker-compose.yml
-├── .env.example              ← copy to .env and fill in
+├── .env                      ← secrets and config (never commit)
+├── .gitignore
+├── progress.json             ← auto-generated, tracks GEO search progress
 ├── data/
-│   ├── genes.json            ← your gene list (edit this)
-│   ├── BRCA1.html            ← downloaded GeneCards page (first run only)
-│   └── genecards_schema.json ← auto-generated, reused forever
+│   └── Homo_sapiens.GRCh38.113.gtf.gz   ← download manually (see below)
 └── credentials/
-    └── service_account.json  ← Google service account key (never commit this)
+    └── service_account.json  ← Google service account key (never commit)
 ```
 
 ---
 
 ## One-time setup
 
-### 1. Groq API key
-
-1. Go to https://console.groq.com → API Keys → Create key (`gsk_...`)
-2. Add to `.env`: `GROQ_API_KEY=gsk_your_key_here`
-
-### 2. Google Service Account
+### 1. Google Service Account
 
 1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a project (or use existing)
+2. Create or select a project
 3. Enable **Google Sheets API** and **Google Drive API**
 4. Go to **IAM & Admin → Service Accounts** → Create service account
 5. Click the account → **Keys** → Add Key → JSON → Download
-6. Save the file as `credentials/service_account.json`
-7. Note the service account email (looks like `name@project.iam.gserviceaccount.com`)
+6. Save as `credentials/service_account.json`
+7. Open your Google Sheet → Share → paste the service account email → Editor
 
-### 3. Share your Google Sheet with the service account
+### 2. NCBI API Key (optional but recommended)
 
-- If you have an **existing sheet**: open it → Share → paste the service account email → Editor
-- If starting fresh: leave `GOOGLE_SPREADSHEET_ID` blank; the script creates a new sheet automatically
+- Free at [ncbi.nlm.nih.gov/account](https://www.ncbi.nlm.nih.gov/account/) → API Key Management
+- Triples rate limit: 3 req/s → 10 req/s
+- Add to `.env` as `NCBI_API_KEY=your_key`
 
-### 4. Configure `.env`
-
-```bash
-cp .env.example .env
-# Edit .env with your actual keys
-```
+### 3. Configure `.env`
 
 ```env
 GROQ_API_KEY=gsk_your_key_here
-GOOGLE_SPREADSHEET_ID=           # leave blank to auto-create, or paste your sheet ID
+GOOGLE_SPREADSHEET_ID=your_spreadsheet_id
 GOOGLE_SHEET_TAB=Gene Data
 GOOGLE_SERVICE_ACCOUNT_JSON=./credentials/service_account.json
+
+# GTF sheet tab
+GENCODE_SHEET_TAB=Sheet2
+
+# Split sheet tabs
+CODING_SHEET_TAB=Coding Genes
+NONCODING_SHEET_TAB=Non-Coding Genes
+
+# GEO output tabs
+GEO_RESULTS_TAB=GEO Results
+GEO_COMPARISON_TAB=GEO Comparison
+
+# NCBI (optional)
+NCBI_API_KEY=your_key_here
 ```
 
----
-
-## genes.json format
-
-Simple array (recommended):
-```json
-["TP53", "EGFR", "MYC", "PTEN", "KRAS"]
-```
-
-Object format also works:
-```json
-{"genes": ["TP53", "EGFR", "MYC"]}
-```
-
----
-
-## Running locally (without Docker)
+### 4. Install dependencies
 
 ```bash
 pip install -r requirements.txt
-
-# First time — learn schema from HTML:
-python gene_pipeline.py --html data/BRCA1.html --genes data/genes.json
-
-# All future runs:
-python gene_pipeline.py --genes data/genes.json
-
-# Force re-learn schema from a different HTML:
-python gene_pipeline.py --html data/EGFR.html --relearn --genes data/genes.json
 ```
 
----
-
-## Running with Docker
-
-### Build the image
+### 5. Download GTF file
 
 ```bash
-docker build -t gene-pipeline .
+# From Ensembl FTP (GRCh38 release 113):
+wget https://ftp.ensembl.org/pub/release-113/gtf/homo_sapiens/Homo_sapiens.GRCh38.113.gtf.gz \
+  -P data/
 ```
 
-### First run (learns schema from HTML)
+---
+
+## Pipeline — step by step
+
+### Step 1 — Parse GTF → Sheet2
+
+Parses the Ensembl GTF and writes all ~78k gene rows to Sheet2.
+Skips duplicates on re-runs (checks Ensembl Gene ID in col B).
 
 ```bash
-docker run --rm \
-  --env-file .env \
-  -v $(pwd)/data:/app/data \
-  -v $(pwd)/credentials:/app/credentials \
-  gene-pipeline \
-  --html /app/data/BRCA1.html --genes /app/data/genes.json
+python gencode_to_sheets.py --local data/Homo_sapiens.GRCh38.113.gtf.gz
 ```
 
-### All future runs
+**Sheet2 schema:**
+
+| Gene Name | Ensembl Gene ID | Chromosome | Start | End | Strand | Gene Biotype | Source DB | Version |
+|-----------|----------------|------------|-------|-----|--------|-------------|-----------|---------|
+
+---
+
+### Step 2 — Split into Coding / Non-Coding tabs
+
+Reads Sheet2 and splits into two tabs sorted by Gene Biotype.
+Biotype groups are visually separated with labelled divider rows.
 
 ```bash
-docker run --rm \
-  --env-file .env \
-  -v $(pwd)/data:/app/data \
-  -v $(pwd)/credentials:/app/credentials \
-  gene-pipeline
+# Preview counts without writing
+python split_sheets.py --dry-run
+
+# Write to sheets
+python split_sheets.py
 ```
 
-### Using Docker Compose (easier)
+**Split logic:**
+- `Coding Genes` — rows where Gene Name (col A) is filled
+- `Non-Coding Genes` — rows where Gene Name (col A) is empty
+
+**Biotype order (within each tab):**
+`protein_coding` → `lncRNA` → `processed_pseudogene` → `unprocessed_pseudogene` → ... → remaining alphabetically
+
+---
+
+### Step 3 — GEO Search
+
+Reads gene names from the `Coding Genes` or `Non-Coding Genes` tab,
+searches NCBI GEO (Homo sapiens filter), and writes results to two tabs.
 
 ```bash
-# Normal run
-docker compose up
+# Search coding genes in batches (auto-resumes from last position)
+python geo_search.py --batch 50
 
-# First-time schema learning
-docker compose run gene-pipeline --html /app/data/BRCA1.html --genes /app/data/genes.json
+# Search non-coding genes
+python geo_search.py --batch 50 --source noncoding
+
+# Search specific genes directly
+python geo_search.py --genes TP53 BRCA1 EGFR
+
+# Reset progress for a source and start over
+python geo_search.py --reset --source coding
+python geo_search.py --reset --source noncoding
+```
+
+**GEO Results tab schema:**
+
+| Gene | GSE Accession | Title | Experiment Type | Organism | Summary | Publication Date | N Samples |
+|------|--------------|-------|----------------|----------|---------|-----------------|-----------|
+
+**GEO Comparison tab** — auto-generated whenever 2+ genes are searched:
+- **Shared studies** — GSE datasets appearing across multiple genes (sorted by overlap count)
+- **Gene-specific studies** — datasets unique to one gene
+
+---
+
+## Progress tracking
+
+`geo_search.py` saves progress to `progress.json` after each batch.
+Each source (`coding`, `noncoding`) is tracked independently.
+
+```json
+{
+  "coding": {
+    "next_idx": 150,
+    "total_genes": 150,
+    "total_studies": 1842,
+    "last_run": "2026-06-04 14:23:11"
+  },
+  "noncoding": {
+    "next_idx": 50,
+    "total_genes": 50,
+    "total_studies": 203,
+    "last_run": "2026-06-04 15:10:44"
+  }
+}
+```
+
+Genes already present in `GEO Results` are automatically skipped (deduplication).
+
+---
+
+## Rate limits
+
+| Scenario | Rate | 50 genes ≈ |
+|----------|------|------------|
+| No NCBI API key | 3 req/s | ~3 min |
+| With NCBI API key | 10 req/s | ~1 min |
+
+For 42k coding genes at 10 req/s with `--batch 500`: ~14 hours total across runs.
+
+---
+
+## .gitignore
+
+```
+.env
+credentials/
+data/
+progress.json
+__pycache__/
+*.pyc
 ```
 
 ---
 
-## Automating with cron
+## Gene counts (GRCh38.113)
 
-To run daily and pick up new genes added to `genes.json`:
+| Tab | Genes |
+|-----|-------|
+| Sheet2 (all) | 78,932 |
+| Coding Genes | 42,745 |
+| Non-Coding Genes | 36,187 |
 
-```bash
-# Add to crontab (crontab -e):
-0 8 * * * cd /path/to/gene_pipeline && docker compose up >> /var/log/gene_pipeline.log 2>&1
-```
+Top biotypes in `Coding Genes`: `protein_coding` (19,474) · `processed_pseudogene` (6,421) · `lncRNA` (5,907)
 
----
-
-## CLI arguments
-
-| Argument    | Default        | Description |
-|-------------|----------------|-------------|
-| `--html`    | None           | GeneCards HTML file (first run only) |
-| `--genes`   | `genes.json`   | Path to JSON file with gene list |
-| `--relearn` | False          | Force re-read HTML even if schema exists |
-
----
-
-## Rate limits (Groq free tier)
-
-- 14,400 requests/day, 6,000 tokens/minute
-- Script waits **15 seconds between genes** to stay within limits
-- For large batches (1000+ genes): run across multiple days, or upgrade to Groq Dev tier
-
----
-
-## How the Google Sheets integration works
-
-| Situation | Behaviour |
-|-----------|-----------|
-| `GOOGLE_SPREADSHEET_ID` is blank | Creates a new spreadsheet, prints the ID — save it to `.env` |
-| Sheet already has a header row | Skips writing headers, appends rows only |
-| Gene already exists in column A | Skipped (no duplicate rows) |
-| New gene | LLM generates data, row appended |
-
-The header row is auto-formatted (bold white text on blue background, frozen).
-
----
-
-## n8n integration
-
-1. Use an **Execute Command** node: `docker compose -f /path/to/docker-compose.yml up`
-2. Trigger: File upload / Schedule / Webhook
-3. The schema is already saved; n8n never touches HTML
+Top biotypes in `Non-Coding Genes`: `lncRNA` (29,161) · `TEC` (998) · `processed_pseudogene` (3,069)

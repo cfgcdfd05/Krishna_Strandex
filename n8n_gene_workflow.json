@@ -1,0 +1,83 @@
+{
+  "name": "Gene Pipeline — Daily Auto-Run",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 24 }]
+        }
+      },
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [240, 300],
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "command": "cd /path/to/gene_pipeline && python gene_pipeline.py --genes data/genes.xlsx --batch 50 --workers 2"
+      },
+      "name": "Run Pipeline",
+      "type": "n8n-nodes-base.executeCommand",
+      "position": [460, 300],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.stderr }}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "name": "Did it fail?",
+      "type": "n8n-nodes-base.if",
+      "position": [680, 300],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "sendTo": "your@email.com",
+        "subject": "⚠️ Gene Pipeline FAILED",
+        "message": "=Pipeline run failed at {{ $now }}.\n\nError output:\n{{ $json.stderr }}\n\nStdout:\n{{ $json.stdout }}"
+      },
+      "name": "Email on Failure",
+      "type": "n8n-nodes-base.gmail",
+      "position": [900, 200],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "command": "cd /path/to/gene_pipeline && grep 'Done!' data/pipeline.log | tail -1"
+      },
+      "name": "Get Summary Line",
+      "type": "n8n-nodes-base.executeCommand",
+      "position": [900, 400],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "sendTo": "your@email.com",
+        "subject": "✅ Gene Pipeline Complete",
+        "message": "=Daily gene pipeline finished.\n\n{{ $json.stdout }}\n\nSheet: https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID"
+      },
+      "name": "Email on Success",
+      "type": "n8n-nodes-base.gmail",
+      "position": [1120, 400],
+      "typeVersion": 2
+    }
+  ],
+  "connections": {
+    "Daily Schedule":   { "main": [[{ "node": "Run Pipeline",     "type": "main", "index": 0 }]] },
+    "Run Pipeline":     { "main": [[{ "node": "Did it fail?",     "type": "main", "index": 0 }]] },
+    "Did it fail?":     {
+      "main": [
+        [{ "node": "Email on Failure",  "type": "main", "index": 0 }],
+        [{ "node": "Get Summary Line",  "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Summary Line": { "main": [[{ "node": "Email on Success", "type": "main", "index": 0 }]] }
+  }
+}
