@@ -63,48 +63,67 @@ def auth_headers(token: str) -> dict:
 
 # ── Sheets API (raw HTTP) ─────────────────────────────────────────────────────
 
+SHEETS_TIMEOUT = 90   # seconds — raised from 30 to handle slow connections
+
+def _sheets_request(method: str, url: str, token: str,
+                    json_body=None, retries: int = 4) -> req_lib.Response:
+    """Wrapper for all Sheets API calls with retry + exponential backoff."""
+    for attempt in range(retries):
+        try:
+            kwargs = dict(headers=auth_headers(token), timeout=SHEETS_TIMEOUT)
+            if json_body is not None:
+                kwargs["json"] = json_body
+            resp = getattr(req_lib, method)(url, **kwargs)
+            resp.raise_for_status()
+            return resp
+        except (req_lib.exceptions.Timeout,
+                req_lib.exceptions.ConnectionError) as e:
+            wait = 5 * (attempt + 1)
+            print(f"  [WARN] Sheets request timed out (attempt {attempt+1}/{retries}), "
+                  f"retrying in {wait}s...")
+            if attempt < retries - 1:
+                time.sleep(wait)
+            else:
+                raise RuntimeError(f"Sheets API failed after {retries} attempts: {e}") from e
+
 def sheets_get(token: str, range_: str) -> list[list]:
     """Read a range from the spreadsheet."""
     url  = f"{SHEETS_BASE}/{SPREADSHEET_ID}/values/{req_lib.utils.quote(range_, safe='!:')}"
-    resp = req_lib.get(url, headers=auth_headers(token), timeout=30)
-    resp.raise_for_status()
+    resp = _sheets_request("get", url, token)
     return resp.json().get("values", [])
 
 def sheets_clear(token: str, tab: str):
     url  = f"{SHEETS_BASE}/{SPREADSHEET_ID}/values/{req_lib.utils.quote(tab + '!A:Z', safe='!:')}/clear"
-    resp = req_lib.post(url, headers=auth_headers(token), timeout=30)
-    if resp.status_code != 404:   # 404 = tab is empty/new, nothing to clear
-        resp.raise_for_status()
+    try:
+        _sheets_request("post", url, token)
+    except Exception as e:
+        if "404" not in str(e):   # 404 = tab is empty/new, nothing to clear
+            raise
 
 def sheets_append(token: str, tab: str, rows: list[list]):
     """Append rows to a tab."""
     url  = (f"{SHEETS_BASE}/{SPREADSHEET_ID}/values/"
             f"{req_lib.utils.quote(tab + '!A1', safe='!:')}:append"
             f"?valueInputOption=RAW&insertDataOption=INSERT_ROWS")
-    resp = req_lib.post(url, headers=auth_headers(token), json={"values": rows}, timeout=60)
-    resp.raise_for_status()
+    _sheets_request("post", url, token, json_body={"values": rows})
 
 def sheets_update(token: str, tab: str, rows: list[list]):
     """Overwrite tab from A1."""
     url  = (f"{SHEETS_BASE}/{SPREADSHEET_ID}/values/"
             f"{req_lib.utils.quote(tab + '!A1', safe='!:')}"
             f"?valueInputOption=RAW")
-    resp = req_lib.put(url, headers=auth_headers(token), json={"values": rows}, timeout=60)
-    resp.raise_for_status()
+    _sheets_request("put", url, token, json_body={"values": rows})
 
 def ensure_tab(token: str, title: str, header: list[str]):
     """Create tab if missing, write header if tab is empty."""
-    # Check existing sheets
     url  = f"{SHEETS_BASE}/{SPREADSHEET_ID}?fields=sheets.properties.title"
-    resp = req_lib.get(url, headers=auth_headers(token), timeout=30)
-    resp.raise_for_status()
+    resp = _sheets_request("get", url, token)
     titles = [s["properties"]["title"] for s in resp.json().get("sheets", [])]
 
     if title not in titles:
         body = {"requests": [{"addSheet": {"properties": {"title": title}}}]}
-        resp = req_lib.post(f"{SHEETS_BASE}/{SPREADSHEET_ID}:batchUpdate",
-                            headers=auth_headers(token), json=body, timeout=30)
-        resp.raise_for_status()
+        _sheets_request("post", f"{SHEETS_BASE}/{SPREADSHEET_ID}:batchUpdate",
+                        token, json_body=body)
         sheets_append(token, title, [header])
         print(f"  Tab '{title}' created.")
     else:
@@ -128,7 +147,6 @@ def get_already_searched(token: str) -> set[str]:
 def read_gene_names(token: str, tab: str, start_idx: int, batch: int) -> list[str]:
     """Read col A from tab, skip headers/separator rows, apply offset+batch."""
     rows = sheets_get(token, f"{tab}!A:A")
-    # Skip header row (index 0), filter separators and blanks
     data = [
         r[0].strip() for r in rows[1:]
         if r and r[0].strip() and not r[0].strip().startswith("──")
@@ -158,7 +176,8 @@ def ncbi_url(endpoint: str, params: dict, api_key: str | None) -> str:
     return f"{NCBI_BASE}/{endpoint}?{p}{key_part}"
 
 def search_geo(gene: str, api_key: str | None, delay: float) -> list[str]:
-    query = parse.quote(f"{gene}[Gene Name] AND Homo sapiens[Organism]")
+    """Search NCBI GEO for a gene, restricted to Homo sapiens only."""
+    query = parse.quote(f"{gene}[Gene Name] AND \"Homo sapiens\"[Organism]")
     url   = ncbi_url("esearch.fcgi", {"db": "gds", "term": query,
                                        "retmax": "50", "retmode": "json"}, api_key)
     time.sleep(delay)
@@ -169,6 +188,7 @@ def search_geo(gene: str, api_key: str | None, delay: float) -> list[str]:
         return []
 
 def fetch_summaries(uids: list[str], api_key: str | None, delay: float) -> list[dict]:
+    """Fetch GEO summaries for a list of UIDs, keeping only pure Homo sapiens entries."""
     if not uids:
         return []
     url = ncbi_url("esummary.fcgi", {"db": "gds", "id": ",".join(uids),
@@ -189,12 +209,40 @@ def fetch_summaries(uids: list[str], api_key: str | None, delay: float) -> list[
             for uid in result.get("uids", [])
             for item in [result.get(uid, {})]
             if item.get("accession", "").startswith("GSE")
+            # Exact match only — rejects multi-organism entries like
+            # "Homo sapiens; Mus musculus" which the old `in` check allowed through
+            and item.get("taxon", "").strip().lower() == "homo sapiens"
         ]
     except Exception as e:
         print(f"  [WARN] esummary failed: {e}")
         return []
 
 # ── GEO Comparison ────────────────────────────────────────────────────────────
+
+EXP_TYPE_GROUPS = {
+    "methylation":   ["Methylation profiling by array",
+                      "Methylation profiling by genome tiling array",
+                      "Methylation profiling by high throughput sequencing"],
+    "noncoding_rna": ["Non-coding RNA profiling by array",
+                      "Non-coding RNA profiling by high throughput sequencing"],
+    "expression":    ["Expression profiling by array",
+                      "Expression profiling by high throughput sequencing",
+                      "Expression profiling by genome tiling array",
+                      "Expression profiling by SAGE",
+                      "Expression profiling by RT-PCR"],
+    "genome":        ["Genome binding/occupancy profiling by high throughput sequencing",
+                      "Genome binding/occupancy profiling by genome tiling array",
+                      "Genome variation profiling by array",
+                      "Genome variation profiling by high throughput sequencing",
+                      "Genome variation profiling by SNP array"],
+    "other":         [],
+}
+
+def classify_exp_type(exp_type: str) -> str:
+    for group, types in EXP_TYPE_GROUPS.items():
+        if exp_type in types:
+            return group
+    return "other"
 
 def build_comparison(gene_studies: dict[str, list[dict]]) -> list[list]:
     acc_genes: dict[str, set]  = defaultdict(set)
@@ -208,24 +256,49 @@ def build_comparison(gene_studies: dict[str, list[dict]]) -> list[list]:
     shared = {a: g for a, g in acc_genes.items() if len(g) > 1}
     unique = {a: g for a, g in acc_genes.items() if len(g) == 1}
 
-    rows = [
-        ["=== SHARED STUDIES ===", "", "", "", ""],
-        COMP_HEADER,
-        *[
-            [a, acc_meta[a]["title"], ", ".join(sorted(g)),
-             acc_meta[a]["experiment_type"], acc_meta[a]["pub_date"]]
-            for a, g in sorted(shared.items(), key=lambda x: -len(x[1]))
-        ],
-        ["", "", "", "", ""],
-        ["=== GENE-SPECIFIC STUDIES ===", "", "", "", ""],
-        COMP_HEADER,
-        *[
-            [a, acc_meta[a]["title"], next(iter(g)),
-             acc_meta[a]["experiment_type"], acc_meta[a]["pub_date"]]
-            for a, g in sorted(unique.items())
-        ],
+    group_labels = {
+        "methylation":   "METHYLATION PROFILING",
+        "noncoding_rna": "NON-CODING RNA PROFILING",
+        "expression":    "EXPRESSION PROFILING",
+        "genome":        "GENOME PROFILING",
+        "other":         "OTHER / MIXED",
+    }
+
+    def section(title, entries):
+        """Build a labelled section grouped by experiment type."""
+        if not entries:
+            return []
+        by_group = defaultdict(list)
+        for row in entries:
+            cat = classify_exp_type(row[3])
+            by_group[cat].append(row)
+
+        out = [["", "", "", "", ""],
+               [f"=== {title} ===", "", "", "", ""],
+               COMP_HEADER]
+        for group in EXP_TYPE_GROUPS:
+            rows_in_group = by_group.get(group, [])
+            if not rows_in_group:
+                continue
+            out.append([f"── {group_labels[group]} ──", "", "", "", ""])
+            out.extend(sorted(rows_in_group, key=lambda r: r[4], reverse=True))
+        return out
+
+    shared_rows = [
+        [a, acc_meta[a]["title"], ", ".join(sorted(g)),
+         acc_meta[a]["experiment_type"], acc_meta[a]["pub_date"]]
+        for a, g in sorted(shared.items(), key=lambda x: -len(x[1]))
     ]
-    return rows
+    unique_rows = [
+        [a, acc_meta[a]["title"], next(iter(g)),
+         acc_meta[a]["experiment_type"], acc_meta[a]["pub_date"]]
+        for a, g in sorted(unique.items())
+    ]
+
+    return (
+        section("SHARED STUDIES (appear in 2+ genes)", shared_rows) +
+        section("GENE-SPECIFIC STUDIES", unique_rows)
+    )
 
 # ── Progress ──────────────────────────────────────────────────────────────────
 
@@ -318,10 +391,10 @@ def main():
     genes   = [g for g in genes if g not in already]
     if not genes:
         print("  All genes in this batch already searched. Advancing progress.")
-        save_progress(args.source, start_idx + args.batch,
-                      prog["total_genes"], prog["total_studies"])
+        if not args.genes and args.batch:
+            save_progress(args.source, start_idx + args.batch,
+                          prog["total_genes"], prog["total_studies"])
         return
-    skipped = len(genes) - len(genes)   # shown after filter
     print(f"  → {len(already)} already searched (skipping), {len(genes)} to process")
 
     # ── Ensure output tabs exist ──────────────────────────────────────────

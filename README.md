@@ -67,6 +67,9 @@ NONCODING_SHEET_TAB=Non-Coding Genes
 # GEO output tabs
 GEO_RESULTS_TAB=GEO Results
 GEO_COMPARISON_TAB=GEO Comparison
+GEO_MASTER_TAB=GEO Master
+GENE_GSE_INDEX_TAB=Gene-GSE Index
+GSE_GENE_INDEX_TAB=GSE-Gene Index
 
 # NCBI (optional)
 NCBI_API_KEY=your_key_here
@@ -153,9 +156,24 @@ python geo_search.py --reset --source noncoding
 | Gene | GSE Accession | Title | Experiment Type | Organism | Summary | Publication Date | N Samples |
 |------|--------------|-------|----------------|----------|---------|-----------------|-----------|
 
-**GEO Comparison tab** — auto-generated whenever 2+ genes are searched:
+**GEO Comparison tab** — auto-generated whenever 2+ genes are searched. Results are divided into two sections, each grouped by experiment type:
+
 - **Shared studies** — GSE datasets appearing across multiple genes (sorted by overlap count)
 - **Gene-specific studies** — datasets unique to one gene
+
+Within each section, studies are grouped under labelled headings:
+
+| Group | Experiment types included |
+|-------|--------------------------|
+| Methylation Profiling | Methylation profiling by array, genome tiling array, or high throughput sequencing |
+| Non-Coding RNA Profiling | Non-coding RNA profiling by array or high throughput sequencing |
+| Expression Profiling | Expression profiling by array, HTS, genome tiling array, SAGE, or RT-PCR |
+| Genome Profiling | Genome binding/occupancy and variation profiling (array, HTS, SNP array) |
+| Other / Mixed | Anything not matched above |
+
+Within each group, studies are sorted by publication date (newest first).
+
+**Organism filter** — only pure *Homo sapiens* entries are kept. Multi-organism datasets (e.g. `Homo sapiens; Mus musculus`) are excluded.
 
 ---
 
