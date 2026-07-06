@@ -1,10 +1,10 @@
 """
-Ensembl GRCh38 GTF → Google Sheets
-=====================================
+pipeline/gencode_to_sheets.py
+=================================
 Parses a local Ensembl GTF file and writes all gene-level rows to Sheet2.
 
 Usage:
-    python gencode_to_sheets.py --local data/Homo_sapiens.GRCh38.113.gtf.gz
+    python pipeline/gencode_to_sheets.py --local data/Homo_sapiens.GRCh38.113.gtf.gz
 """
 
 import argparse
@@ -13,11 +13,8 @@ import os
 import re
 import sys
 import time
-from dotenv import load_dotenv
-from google.oauth2.service_account import Credentials
-from googleapiclient.discovery import build
 
-load_dotenv()
+from lib import sheets_auth, sheets_helpers as sh
 
 BATCH_SIZE = 1000
 
@@ -33,7 +30,7 @@ COLUMNS = [
     ("Version",         "gene_version"),
 ]
 HEADER_NAMES = [c[0] for c in COLUMNS]
-FIELD_KEYS   = [c[1] for c in COLUMNS]
+FIELD_KEYS = [c[1] for c in COLUMNS]
 
 
 # ── GTF parser ────────────────────────────────────────────────────────────────
@@ -58,10 +55,8 @@ def parse_gtf_genes(gtf_path: str) -> list:
                 continue
 
             attrs = parse_attributes(parts[8])
-
-            # Strip version suffix from Ensembl ID (ENSG00000141510.18 → ENSG00000141510)
             gene_id_raw = attrs.get("gene_id", "")
-            gene_id     = gene_id_raw.split(".")[0] if "." in gene_id_raw else gene_id_raw
+            gene_id = gene_id_raw.split(".")[0] if "." in gene_id_raw else gene_id_raw
 
             genes.append({
                 "gene_name":    attrs.get("gene_name", ""),
@@ -78,92 +73,48 @@ def parse_gtf_genes(gtf_path: str) -> list:
             if len(genes) % 10000 == 0:
                 print(f"  ... {len(genes):,} genes parsed")
 
-    print(f"\n  ✅ {len(genes):,} gene rows parsed")
+    print(f"\n  done — {len(genes):,} gene rows parsed")
     return genes
 
 
-# ── Google Sheets ─────────────────────────────────────────────────────────────
-def get_sheets_service():
-    creds_path = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "service_account.json")
-    creds = Credentials.from_service_account_file(
-        creds_path,
-        scopes=[
-            "https://www.googleapis.com/auth/spreadsheets",
-            "https://www.googleapis.com/auth/drive",
-        ]
-    )
-    return build("sheets", "v4", credentials=creds)
-
-
-def get_existing_ids(service, spreadsheet_id: str, tab: str) -> set:
+# ── Sheets I/O ────────────────────────────────────────────────────────────────
+def get_existing_ids(token: str, tab: str) -> set:
     """Read column B (Ensembl Gene ID) to find already uploaded genes."""
     try:
-        result = service.spreadsheets().values().get(
-            spreadsheetId=spreadsheet_id,
-            range=f"'{tab}'!B:B"
-        ).execute()
-        values = result.get("values", [])
+        values = sh.sheets_get(token, tab, "B:B")
         return {row[0].strip() for row in values[1:] if row and row[0].strip()}
     except Exception:
         return set()
 
 
-def ensure_header(service, spreadsheet_id: str, tab: str):
-    result = service.spreadsheets().values().get(
-        spreadsheetId=spreadsheet_id,
-        range=f"'{tab}'!A1:A1"
-    ).execute()
-    if result.get("values"):
-        print("  Header already exists → skipping")
-        return
-
-    service.spreadsheets().values().update(
-        spreadsheetId=spreadsheet_id,
-        range=f"'{tab}'!A1",
-        valueInputOption="RAW",
-        body={"values": [HEADER_NAMES]},
-    ).execute()
-    print("  ✅ Header written")
-
-
-def write_genes(service, spreadsheet_id: str, tab: str, genes: list):
-    total   = len(genes)
+def write_genes(token: str, tab: str, genes: list):
+    total = len(genes)
     written = 0
-
     print(f"\n  Uploading {total:,} rows in batches of {BATCH_SIZE}...")
 
     for i in range(0, total, BATCH_SIZE):
         batch = genes[i: i + BATCH_SIZE]
-        rows  = [[str(g.get(k, "") or "") for k in FIELD_KEYS] for g in batch]
-
-        service.spreadsheets().values().append(
-            spreadsheetId=spreadsheet_id,
-            range=f"'{tab}'!A1",
-            valueInputOption="RAW",
-            insertDataOption="INSERT_ROWS",
-            body={"values": rows},
-        ).execute()
-
+        rows = [[str(g.get(k, "") or "") for k in FIELD_KEYS] for g in batch]
+        sh.sheets_append(token, tab, rows)
         written += len(batch)
         pct = written / total * 100
         sys.stdout.write(f"\r  {pct:5.1f}%  ({written:,} / {total:,})")
         sys.stdout.flush()
-
         if i + BATCH_SIZE < total:
             time.sleep(1.2)
 
-    print(f"\n  ✅ {written:,} rows written to '{tab}'")
+    print(f"\n  done — {written:,} rows written to '{tab}'")
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", required=True, help="Path to GTF or GTF.gz file")
-    parser.add_argument("--tab",   default=None,  help="Sheet tab name (default: GENCODE_SHEET_TAB from .env)")
+    parser.add_argument("--tab", default=None, help="Sheet tab name (default: GENCODE_SHEET_TAB from .env)")
     args = parser.parse_args()
 
-    spreadsheet_id = os.environ.get("GOOGLE_SPREADSHEET_ID", "")
-    tab            = args.tab or os.environ.get("GENCODE_SHEET_TAB", "Sheet2")
+    spreadsheet_id = sh.SPREADSHEET_ID
+    tab = args.tab or os.environ.get("GENCODE_SHEET_TAB", "Sheet2")
 
     if not spreadsheet_id:
         raise Exception("GOOGLE_SPREADSHEET_ID not set in .env")
@@ -171,42 +122,36 @@ def main():
         raise FileNotFoundError(f"File not found: {args.local}")
 
     print(f"\n{'='*60}")
-    print(f"  Ensembl GRCh38 → Google Sheets  |  Tab: '{tab}'")
+    print(f"  Ensembl GRCh38 -> Google Sheets  |  Tab: '{tab}'")
     print(f"{'='*60}\n")
 
-    # Step 1: Parse
     print("[STEP 1] Parsing GTF...")
     genes = parse_gtf_genes(args.local)
 
-    # Step 2: Connect
     print("\n[STEP 2] Connecting to Google Sheets...")
-    service = get_sheets_service()
+    token = sheets_auth.get_token()
 
-    # Step 3: Check existing rows (skip duplicates)
     print("  Checking for already-uploaded genes...")
-    existing = get_existing_ids(service, spreadsheet_id, tab)
+    existing = get_existing_ids(token, tab)
     if existing:
-        before = len(genes)
-        genes  = [g for g in genes if g["gene_id"] not in existing]
-        print(f"  {len(existing):,} already in sheet → skipping")
+        genes = [g for g in genes if g["gene_id"] not in existing]
+        print(f"  {len(existing):,} already in sheet -> skipping")
         print(f"  {len(genes):,} new genes to upload")
     else:
-        print(f"  Sheet is empty → uploading all {len(genes):,} genes")
+        print(f"  Sheet is empty -> uploading all {len(genes):,} genes")
 
     if not genes:
-        print("\n✅ Nothing to do — all genes already in sheet.")
+        print("\nNothing to do — all genes already in sheet.")
         return
 
-    # Step 4: Header
-    print("\n[STEP 3] Writing header...")
-    ensure_header(service, spreadsheet_id, tab)
+    print("\n[STEP 3] Ensuring header...")
+    sh.ensure_tab(token, tab, header=HEADER_NAMES)
 
-    # Step 5: Upload
     print("\n[STEP 4] Uploading...")
-    write_genes(service, spreadsheet_id, tab, genes)
+    write_genes(token, tab, genes)
 
     url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
-    print(f"\n✅ Done!  {len(genes):,} genes written to '{tab}'")
+    print(f"\nDone!  {len(genes):,} genes written to '{tab}'")
     print(f"   {url}\n")
 
 

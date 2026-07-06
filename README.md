@@ -1,14 +1,21 @@
 # Strandex 🧬
 
-Genomics data pipeline — Ensembl GTF → Google Sheets, with NCBI GEO search and gene classification.
+Genomics data pipeline — Ensembl GTF → Google Sheets, with NCBI GEO search,
+transcription-regulator classification, and protein disorder/prion-domain
+prediction.
 
 ---
 
 ## What it does
 
-1. **`gencode_to_sheets.py`** — Parses Ensembl GRCh38 GTF and writes ~78k genes to Sheet2
-2. **`split_sheets.py`** — Splits Sheet2 into `Coding Genes` and `Non-Coding Genes` tabs, sorted by biotype
-3. **`geo_search.py`** — Reads genes from either tab, searches NCBI GEO, writes results to `GEO Results` and `GEO Comparison` tabs
+1. **`gene_catalog/gencode_to_sheets.py`** — Parses Ensembl GRCh38 GTF and writes ~78k genes to Sheet2
+2. **`gene_catalog/split_sheets.py`** — Splits Sheet2 into `Coding Genes` and `Non-Coding Genes` tabs, sorted by biotype
+3. **`geo/geo_search.py`** — Reads genes from either tab, searches NCBI GEO, writes results to `GEO Results` and `GEO Comparison` tabs
+4. **`geo/geo_index.py`** — Alternative, GEO-first pipeline: fetches all GSE datasets and builds a searchable gene↔GSE index (`GEO Master`, `Gene-GSE Index`, `GSE-Gene Index` tabs)
+5. **`tr_classification/tr_filter.py`** — Classifies all coding genes with Groq's LLM (llama-3.3-70b) plus NCBI Gene verification, identifying confirmed transcription regulators, written to the `Transcription Regulators` tab
+6. **`protein/protein_enrich.py`** — Fetches Ensembl/UniProt protein-level data (sequence, domains, UniProt accession) for confirmed transcription regulators, written to the `TR Protein Data` tab
+7. **`protein/protein_predict.py`** — Runs PLAAC (prion-like domain prediction) and metapredict (intrinsic disorder prediction) on those protein sequences, written to the `Protein Predictions` tab
+8. **`gene_card/gene_pipeline.py`** — Separate GeneCards-based enrichment pipeline (learns a field schema from a GeneCards HTML page, then fills it in per-gene via Groq)
 
 ---
 
@@ -16,17 +23,68 @@ Genomics data pipeline — Ensembl GTF → Google Sheets, with NCBI GEO search a
 
 ```
 strandex/
-├── gencode_to_sheets.py      ← Step 1: GTF → Sheet2
-├── split_sheets.py           ← Step 2: Sheet2 → Coding / Non-Coding tabs
-├── geo_search.py             ← Step 3: GEO search per gene
+├── lib/                          ← shared helpers, used by every script below
+│   ├── sheets_auth.py            ← Google service-account auth (get_token / get_service)
+│   ├── sheets_helpers.py         ← Sheets HTTP helpers (a1_range, get/append/clear/update, ensure_tab)
+│   └── ncbi_client.py            ← NCBI eutils client (esearch/esummary, retry + rate limit)
+│
+├── gene_catalog/                 ← core gene list: GTF → Sheet2 → Coding / Non-Coding
+│   ├── gencode_to_sheets.py      ← Step 1
+│   └── split_sheets.py           ← Step 2
+│
+├── geo/                          ← everything NCBI GEO related
+│   ├── geo_search.py             ← gene-first GEO search (Step 3)
+│   └── geo_index.py              ← GEO-first index pipeline (Step 4, alternative/complementary)
+│
+├── tr_classification/            ← transcription regulator identification
+│   └── tr_filter.py              ← Step 5
+│
+├── protein/                      ← protein-level annotation + prediction
+│   ├── protein_enrich.py         ← Step 6: Ensembl/UniProt → 'TR Protein Data' tab
+│   └── protein_predict.py        ← Step 7: PLAAC + metapredict → 'Protein Predictions' tab
+│
+├── gene_card/                    ← separate GeneCards/Groq enrichment pipeline
+│   └── gene_pipeline.py
+│
+├── maintainence/                 ← sheet upkeep, not part of the main pipeline
+│   ├── sheet_info.py             ← read-only: per-tab record counts
+│   ├── sheet_cell_audit.py       ← read-only: per-tab grid size vs the 10M cell limit
+│   └── shrink_sheet.py           ← trims grid padding to free cell budget
+│
+├── tools/
+│   └── plaac.jar                 ← prebuilt PLAAC CLI tool (MIT license, github.com/whitehead/plaac)
+│
+├── workflows/
+│   └── n8n_gene_workflow.json    ← n8n automation config (not part of the Python pipeline)
+│
+├── state/                        ← auto-generated checkpoint/cache files (see table below)
+├── outputs/                      ← auto-generated deliverables (fasta, csv, tsv)
+├── data/                         ← manual/reference inputs (GTF, GeneCards schema/HTML)
+├── credentials/
+│   └── service_account.json      ← Google service account key (never commit)
 ├── requirements.txt
-├── .env                      ← secrets and config (never commit)
-├── .gitignore
-├── progress.json             ← auto-generated, tracks GEO search progress
-├── data/
-│   └── Homo_sapiens.GRCh38.113.gtf.gz   ← download manually (see below)
-└── credentials/
-    └── service_account.json  ← Google service account key (never commit)
+├── .env                          ← secrets and config (never commit)
+└── .gitignore
+```
+
+> Every script imports from `lib/`, so they must be run as modules from the
+> project root (see "Running scripts" below) — not invoked directly as
+> `python gene_catalog\split_sheets.py`, or the `lib` import will fail.
+
+---
+
+## Running scripts
+
+Because of the `lib/` shared package, run everything with Python's `-m`
+module flag from the project root, using dots instead of slashes/backslashes:
+
+```bash
+python -m gene_catalog.gencode_to_sheets --local data/Homo_sapiens.GRCh38.113.gtf.gz
+python -m gene_catalog.split_sheets --dry-run
+python -m geo.geo_search --batch 50
+python -m tr_classification.tr_filter --dry-run
+python -m protein.protein_enrich --dry-run
+python -m protein.protein_predict --dry-run
 ```
 
 ---
@@ -43,13 +101,45 @@ strandex/
 6. Save as `credentials/service_account.json`
 7. Open your Google Sheet → Share → paste the service account email → Editor
 
-### 2. NCBI API Key (optional but recommended)
+### 2. NCBI API Key + Email
 
-- Free at [ncbi.nlm.nih.gov/account](https://www.ncbi.nlm.nih.gov/account/) → API Key Management
+- Free key at [ncbi.nlm.nih.gov/account](https://www.ncbi.nlm.nih.gov/account/) → API Key Management
 - Triples rate limit: 3 req/s → 10 req/s
 - Add to `.env` as `NCBI_API_KEY=your_key`
+- NCBI's Entrez API (used by `tr_filter.py`, `protein_enrich.py`, and `geo_index.py`)
+  also requires a contact email — add `NCBI_EMAIL=your_real_email@example.com` to `.env`
 
-### 3. Configure `.env`
+### 3. Groq API Key (for `tr_filter.py` and `gene_pipeline.py`)
+
+- Free at [console.groq.com](https://console.groq.com/) → API Keys
+- Add to `.env` as `GROQ_API_KEY=gsk_your_key_here`
+
+### 4. Java + PLAAC (for `protein_predict.py`)
+
+- Requires a Java runtime (JRE 11+). Check with `java -version`.
+- `plaac.jar` is included in this repo at `tools/plaac.jar`, prebuilt from the
+  official source at [github.com/whitehead/plaac](https://github.com/whitehead/plaac)
+  (MIT license). No need to rebuild it yourself — point `PLAAC_JAR_PATH` in
+  `.env` at it (default: `./tools/plaac.jar`).
+
+### 5. metapredict (for `protein_predict.py`, disorder prediction)
+
+PONDR itself has no public API, and its practical bulk-access tool (RIDAO)
+requires a logged-in web account, so it can't be automated. metapredict is
+used instead — a peer-reviewed, actively maintained disorder predictor with
+comparable accuracy to PONDR-FIT.
+
+```bash
+pip install metapredict==2.65.1 --break-system-packages
+```
+
+> **Windows note:** `pip install metapredict` (latest, 3.0.x) fails on Windows
+> with `WinError 123` because the package's test fixtures include filenames
+> containing `|`, which Windows can't represent. Pin to `2.65.1` instead,
+> which predates those test files and installs cleanly. It's still a fully
+> peer-reviewed, citable version of the tool (the "V2-FF" release).
+
+### 6. Configure `.env`
 
 ```env
 GROQ_API_KEY=gsk_your_key_here
@@ -61,7 +151,7 @@ GOOGLE_SERVICE_ACCOUNT_JSON=./credentials/service_account.json
 GENCODE_SHEET_TAB=Sheet2
 
 # Split sheet tabs
-CODING_SHEET_TAB=Coding Genes
+CODING_SHEET_TAB=Coding-Genes
 NONCODING_SHEET_TAB=Non-Coding Genes
 
 # GEO output tabs
@@ -71,17 +161,23 @@ GEO_MASTER_TAB=GEO Master
 GENE_GSE_INDEX_TAB=Gene-GSE Index
 GSE_GENE_INDEX_TAB=GSE-Gene Index
 
-# NCBI (optional)
+# NCBI
 NCBI_API_KEY=your_key_here
+NCBI_EMAIL=your_real_email@example.com
+
+# Protein prediction
+TR_PROTEIN_DATA_TAB=TR Protein Data
+PLAAC_JAR_PATH=./tools/plaac.jar
 ```
 
-### 4. Install dependencies
+### 7. Install dependencies
 
 ```bash
 pip install -r requirements.txt
+pip install metapredict==2.65.1 --break-system-packages   # see note above re: Windows
 ```
 
-### 5. Download GTF file
+### 8. Download GTF file
 
 ```bash
 # From Ensembl FTP (GRCh38 release 113):
@@ -95,11 +191,8 @@ wget https://ftp.ensembl.org/pub/release-113/gtf/homo_sapiens/Homo_sapiens.GRCh3
 
 ### Step 1 — Parse GTF → Sheet2
 
-Parses the Ensembl GTF and writes all ~78k gene rows to Sheet2.
-Skips duplicates on re-runs (checks Ensembl Gene ID in col B).
-
 ```bash
-python gencode_to_sheets.py --local data/Homo_sapiens.GRCh38.113.gtf.gz
+python -m gene_catalog.gencode_to_sheets --local data/Homo_sapiens.GRCh38.113.gtf.gz
 ```
 
 **Sheet2 schema:**
@@ -111,95 +204,145 @@ python gencode_to_sheets.py --local data/Homo_sapiens.GRCh38.113.gtf.gz
 
 ### Step 2 — Split into Coding / Non-Coding tabs
 
-Reads Sheet2 and splits into two tabs sorted by Gene Biotype.
-Biotype groups are visually separated with labelled divider rows.
-
 ```bash
-# Preview counts without writing
-python split_sheets.py --dry-run
-
-# Write to sheets
-python split_sheets.py
+python -m gene_catalog.split_sheets --dry-run   # preview
+python -m gene_catalog.split_sheets             # write
 ```
-
-**Split logic:**
-- `Coding Genes` — rows where Gene Name (col A) is filled
-- `Non-Coding Genes` — rows where Gene Name (col A) is empty
-
-**Biotype order (within each tab):**
-`protein_coding` → `lncRNA` → `processed_pseudogene` → `unprocessed_pseudogene` → ... → remaining alphabetically
 
 ---
 
-### Step 3 — GEO Search
-
-Reads gene names from the `Coding Genes` or `Non-Coding Genes` tab,
-searches NCBI GEO (Homo sapiens filter), and writes results to two tabs.
+### Step 3 — GEO Search (gene-first)
 
 ```bash
-# Search coding genes in batches (auto-resumes from last position)
-python geo_search.py --batch 50
-
-# Search non-coding genes
-python geo_search.py --batch 50 --source noncoding
-
-# Search specific genes directly
-python geo_search.py --genes TP53 BRCA1 EGFR
-
-# Reset progress for a source and start over
-python geo_search.py --reset --source coding
-python geo_search.py --reset --source noncoding
+python -m geo.geo_search --batch 50
+python -m geo.geo_search --batch 50 --source noncoding
+python -m geo.geo_search --genes TP53 BRCA1 EGFR
+python -m geo.geo_search --reset --source coding
 ```
 
-**GEO Results tab schema:**
+### Step 4 — GEO Index (GEO-first, alternative/complementary)
 
-| Gene | GSE Accession | Title | Experiment Type | Organism | Summary | Publication Date | N Samples |
-|------|--------------|-------|----------------|----------|---------|-----------------|-----------|
+Resumable, run stages independently:
 
-**GEO Comparison tab** — auto-generated whenever 2+ genes are searched. Results are divided into two sections, each grouped by experiment type:
+```bash
+python -m geo.geo_index --step fetch-ids
+python -m geo.geo_index --step fetch-meta --batch 1000
+python -m geo.geo_index --step fetch-abstracts --batch 500
+python -m geo.geo_index --step build-index
+python -m geo.geo_index --step sort-master
+```
 
-- **Shared studies** — GSE datasets appearing across multiple genes (sorted by overlap count)
-- **Gene-specific studies** — datasets unique to one gene
+---
 
-Within each section, studies are grouped under labelled headings:
+### Step 5 — Transcription Regulator Classification
 
-| Group | Experiment types included |
-|-------|--------------------------|
-| Methylation Profiling | Methylation profiling by array, genome tiling array, or high throughput sequencing |
-| Non-Coding RNA Profiling | Non-coding RNA profiling by array or high throughput sequencing |
-| Expression Profiling | Expression profiling by array, HTS, genome tiling array, SAGE, or RT-PCR |
-| Genome Profiling | Genome binding/occupancy and variation profiling (array, HTS, SNP array) |
-| Other / Mixed | Anything not matched above |
+Classifies all coding genes using Groq's LLM, then verifies each flagged
+candidate against NCBI Gene descriptions before confirming it as a
+transcription regulator.
 
-Within each group, studies are sorted by publication date (newest first).
+```bash
+python -m tr_classification.tr_filter                # full run (Groq classification + NCBI verify)
+python -m tr_classification.tr_filter --dry-run       # print matches, don't write to sheet
+python -m tr_classification.tr_filter --groq-only     # run Groq pass only, cache results, stop
+python -m tr_classification.tr_filter --resume        # skip Groq (load cache), go straight to NCBI verify
+python -m tr_classification.tr_filter --write-failed  # retry a failed sheet write from the saved payload
+```
 
-**Organism filter** — only pure *Homo sapiens* entries are kept. Multi-organism datasets (e.g. `Homo sapiens; Mus musculus`) are excluded.
+**Transcription Regulators tab schema:**
+
+| Gene Name | Ensembl Gene ID | Chromosome | Start | End | Strand | Gene Biotype | Source DB | Version | NCBI Gene ID | NCBI Description | Groq Reasoning |
+|-----------|-----------------|------------|-------|-----|--------|---------------|-----------|---------|--------------|-------------------|------------------|
+
+Progress is checkpointed to `state/groq_progress.json` (Groq batch position)
+and `state/ncbi_confirmed.json` (NCBI verification position) so interrupted
+runs can resume without re-querying genes already processed.
+
+---
+
+### Step 6 — Protein Enrichment
+
+Fetches canonical transcript/protein IDs, UniProt accession, protein
+sequence, and domain annotation (Pfam, InterPro, DNA-binding keywords) for
+each confirmed transcription regulator.
+
+```bash
+python -m protein.protein_enrich              # full run
+python -m protein.protein_enrich --dry-run    # print first 10 rows, don't write
+python -m protein.protein_enrich --resume     # skip already-done genes (checkpoint file)
+```
+
+Writes the `TR Protein Data` tab, which Step 7 reads from.
+
+---
+
+### Step 7 — Protein Disorder & Prion-Domain Prediction
+
+Reads gene + protein sequence data from the `TR Protein Data` tab (populated
+by Step 6) and runs two predictors on every sequence:
+
+- **PLAAC** — scores prion-like domains (LLR, NLLR, core domain score)
+- **metapredict** — scores intrinsic disorder (mean/max disorder, % disordered)
+
+```bash
+python -m protein.protein_predict                  # full run
+python -m protein.protein_predict --dry-run         # build FASTA + run predictors, don't write to sheet
+python -m protein.protein_predict --max-genes 20    # quick test on a subset
+python -m protein.protein_predict --write-only      # skip predictors, write existing outputs/protein_predictions.csv to the sheet
+```
+
+**Protein Predictions tab schema:**
+
+| Gene Symbol | Ensembl Protein ID | UniProt Accession | Protein Length | PLAAC_LLR | PLAAC_NLLR | PLAAC_COREscore | PLAAC_has_PrLD | Metapredict_mean_disorder | Metapredict_pct_disordered | Metapredict_max_disorder | Metapredict_has_IDR |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+
+A combined FASTA (`outputs/tr_proteins.fasta`) is also written on every run,
+usable for a manual cross-check against PONDR via [RIDAO](https://ridao.app)
+if desired (RIDAO requires a free account; not automatable from a script).
+
+---
+
+### Optional — GeneCards Enrichment
+
+A separate, schema-driven pipeline: learns a field schema from a GeneCards
+HTML page once, then fills it in per-gene via Groq.
+
+```bash
+python -m gene_card.gene_pipeline --html data/BRCA1.html --genes data/genes.json   # first run, learns schema
+python -m gene_card.gene_pipeline --genes data/genes.json --batch 100               # subsequent runs
+```
+
+---
+
+## Sheet cell-budget maintenance
+
+Google Sheets caps every spreadsheet at **10,000,000 cells total**, across
+all tabs combined (grid size, not just rows with data). As more tabs get
+added, this can be hit unexpectedly on a write that otherwise looks fine.
+
+```bash
+python -m maintainence.sheet_cell_audit    # read-only: shows every tab's grid size vs the 10M limit
+python -m maintainence.sheet_info          # read-only: per-tab record (row) counts
+python -m maintainence.shrink_sheet        # trims each target tab's grid to used rows + 500 buffer rows
+```
+
+`shrink_sheet.py` only changes grid dimensions (metadata), never touches
+actual data.
 
 ---
 
 ## Progress tracking
 
-`geo_search.py` saves progress to `progress.json` after each batch.
-Each source (`coding`, `noncoding`) is tracked independently.
+Each pipeline stage checkpoints its own progress file under `state/`, so
+interrupted runs resume without redoing completed work:
 
-```json
-{
-  "coding": {
-    "next_idx": 150,
-    "total_genes": 150,
-    "total_studies": 1842,
-    "last_run": "2026-06-04 14:23:11"
-  },
-  "noncoding": {
-    "next_idx": 50,
-    "total_genes": 50,
-    "total_studies": 203,
-    "last_run": "2026-06-04 15:10:44"
-  }
-}
-```
-
-Genes already present in `GEO Results` are automatically skipped (deduplication).
+| File | Stage |
+|---|---|
+| `state/progress.json` | `geo_search.py` |
+| `state/index_progress.json` | `geo_index.py` |
+| `state/groq_progress.json`, `state/groq_flagged.json` | `tr_filter.py` (Groq pass) |
+| `state/ncbi_confirmed.json` | `tr_filter.py` (NCBI verification pass) |
+| `state/protein_seq_cache.json` | `protein_enrich.py` / `protein_predict.py` |
+| `state/failed_sheet_write.json` | any script, only created if a sheet write fails (auto-deleted on next successful write) |
 
 ---
 
@@ -212,6 +355,8 @@ Genes already present in `GEO Results` are automatically skipped (deduplication)
 
 For 42k coding genes at 10 req/s with `--batch 500`: ~14 hours total across runs.
 
+Groq free tier: ~30 req/min (`tr_filter.py` uses a 2s delay between batches of 50 genes).
+
 ---
 
 ## .gitignore
@@ -220,7 +365,8 @@ For 42k coding genes at 10 req/s with `--batch 500`: ~14 hours total across runs
 .env
 credentials/
 data/
-progress.json
+state/
+outputs/
 __pycache__/
 *.pyc
 ```
@@ -232,9 +378,10 @@ __pycache__/
 | Tab | Genes |
 |-----|-------|
 | Sheet2 (all) | 78,932 |
-| Coding Genes | 42,745 |
-| Non-Coding Genes | 36,187 |
+| Coding-Genes | 42,814 |
+| Non-Coding Genes | 35,879 |
+| Transcription Regulators | 750 |
 
-Top biotypes in `Coding Genes`: `protein_coding` (19,474) · `processed_pseudogene` (6,421) · `lncRNA` (5,907)
+Top biotypes in `Coding-Genes`: `protein_coding` (19,474) · `processed_pseudogene` (6,421) · `lncRNA` (5,907)
 
 Top biotypes in `Non-Coding Genes`: `lncRNA` (29,161) · `TEC` (998) · `processed_pseudogene` (3,069)

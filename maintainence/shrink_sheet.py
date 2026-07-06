@@ -1,6 +1,10 @@
 """
 One-off: trim a sheet's grid (rowCount/columnCount) down to its actual used
 size, freeing cell budget. Run once, doesn't touch any data.
+
+Updated to include GEO Master (296,679 used rows out of 297,679 allocated —
+that padding alone is worth 26,000 cells, and GEO Master is by far the
+largest tab at ~7.7M of the workbook's ~10M cell budget).
 """
 import os, requests as req
 from dotenv import load_dotenv
@@ -12,7 +16,11 @@ SA_FILE = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
 SPREADSHEET_ID = os.getenv("GOOGLE_SPREADSHEET_ID")
 SHEETS_BASE = "https://sheets.googleapis.com/v4/spreadsheets"
 
-TARGET_TABS = ["Coding-Genes", "Non-Coding Genes", "Gene-GSE Index", "GEO Results", "GEO Comparison","Transcription Regulators"]
+TARGET_TABS = [
+    "Coding-Genes", "Non-Coding Genes", "Gene-GSE Index", "GEO Results",
+    "GEO Comparison", "Transcription Regulators", "GEO Master",
+    "TR Protein Data", "Protein Predictions",
+]
 BUFFER_ROWS = 500          # headroom above current data for future appends
 
 creds = Credentials.from_service_account_file(SA_FILE, scopes=["https://www.googleapis.com/auth/spreadsheets"])
@@ -20,12 +28,6 @@ creds.refresh(google.auth.transport.requests.Request())
 token = creds.token
 headers = {"Authorization": f"Bearer {token}"}
 
-# Lightweight: just properties, no cell data
-meta_resp = req.get(f"{SHEETS_BASE}/{SPREADSHEET_ID}?fields=sheets.properties", headers=headers)
-meta_resp.raise_for_status()
-meta = meta_resp.json()
-
-# Lightweight: just properties, no cell data
 meta_resp = req.get(f"{SHEETS_BASE}/{SPREADSHEET_ID}?fields=sheets.properties", headers=headers)
 meta_resp.raise_for_status()
 meta = meta_resp.json()
